@@ -1,0 +1,403 @@
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-airflow-common: &airflow-common
+  build:
+    context: ./airflow
+    dockerfile: Dockerfile
+  environment:
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${AIRFLOW_DB_USER}:${AIRFLOW_DB_PASSWORD}@postgres:5432/${AIRFLOW_DB_NAME}
+    AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY}
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+    AIRFLOW__CORE__DEFAULT_TIMEZONE: Asia/Jakarta
+    AIRFLOW__WEBSERVER__SECRET_KEY: ${AIRFLOW_FERNET_KEY}
+    POSTGRES_HOST: postgres
+    POSTGRES_PORT: "5432"
+    POSTGRES_DB: ${POSTGRES_DB}
+    ETL_WRITER_USER: etl_writer
+    ETL_WRITER_PASSWORD: ${ETL_WRITER_PASSWORD}
+    MINIO_ENDPOINT: http://minio:9000
+    MINIO_BUCKET: ${MINIO_BUCKET}
+    MINIO_ETL_ACCESS_KEY: ${MINIO_ETL_ACCESS_KEY}
+    MINIO_ETL_SECRET_KEY: ${MINIO_ETL_SECRET_KEY}
+    SPARK_MASTER_URL: local[2]
+    OPEN_METEO_FORECAST_URL: ${OPEN_METEO_FORECAST_URL}
+    OPEN_METEO_ARCHIVE_URL: ${OPEN_METEO_ARCHIVE_URL}
+    TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+    TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+  volumes:
+    - ./airflow/dags:/opt/airflow/dags
+    - ./spark:/opt/spark-apps
+    - airflow-logs:/opt/airflow/logs
+  networks:
+    - weather-net
+  logging: *default-logging
+
+services:
+  # ---------------------------------------------------------------------------
+  # PostgreSQL (Serving DW + Ops + Airflow Metadata) & db-init
+  # ---------------------------------------------------------------------------
+  postgres:
+    image: postgres:16-alpine
+    container_name: weather-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - weather-net
+    logging: *default-logging
+
+  db-init:
+    image: postgres:16-alpine
+    container_name: weather-db-init
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      ETL_WRITER_PASSWORD: ${ETL_WRITER_PASSWORD}
+      DASHBOARD_READER_PASSWORD: ${DASHBOARD_READER_PASSWORD}
+      AIRFLOW_DB_NAME: ${AIRFLOW_DB_NAME}
+      AIRFLOW_DB_USER: ${AIRFLOW_DB_USER}
+      AIRFLOW_DB_PASSWORD: ${AIRFLOW_DB_PASSWORD}
+    volumes:
+      - ./sql:/sql:ro
+    entrypoint: ["sh", "/sql/init_db.sh"]
+    networks:
+      - weather-net
+    logging: *default-logging
+
+  # ---------------------------------------------------------------------------
+  # MinIO (S3-Compatible Data Lake) & minio-init
+  # ---------------------------------------------------------------------------
+  minio:
+    image: cgr.dev/chainguard/minio:latest
+    container_name: weather-minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+    ports:
+      - "9001:9001"
+    volumes:
+      - minio-data:/data
+    networks:
+      - weather-net
+    logging: *default-logging
+
+  minio-init:
+    image: python:3.11-slim
+    container_name: weather-minio-init
+    depends_on:
+      minio:
+        condition: service_started
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+      MINIO_BUCKET: ${MINIO_BUCKET}
+    volumes:
+      - ./infra/minio/init_minio.py:/init_minio.py:ro
+    entrypoint: ["/bin/sh", "-c", "pip install --no-cache-dir -q boto3 && python /init_minio.py"]
+    networks:
+      - weather-net
+    logging: *default-logging
+
+  # ---------------------------------------------------------------------------
+  # Apache Kafka (KRaft Mode, Single Broker) & kafka-init
+  # ---------------------------------------------------------------------------
+  kafka:
+    image: apache/kafka:3.9.0
+    container_name: weather-kafka
+    restart: unless-stopped
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,CONTROLLER://kafka:9093
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      CLUSTER_ID: ${KAFKA_CLUSTER_ID}
+      KAFKA_HEAP_OPTS: "-Xmx512m -Xms256m"
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list >/dev/null 2>&1"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+    networks:
+      - weather-net
+    logging: *default-logging
+
+  kafka-init:
+    image: apache/kafka:3.9.0
+    container_name: weather-kafka-init
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      KAFKA_TOPIC_RAW: ${KAFKA_TOPIC_RAW}
+      KAFKA_TOPIC_DLQ: ${KAFKA_TOPIC_DLQ}
+    volumes:
+      - ./infra/kafka/init_kafka.sh:/init_kafka.sh:ro
+    entrypoint: ["/bin/bash", "/init_kafka.sh"]
+    networks:
+      - weather-net
+    logging: *default-logging
+
+  # ---------------------------------------------------------------------------
+  # Streaming Producer (Open-Meteo Current -> Kafka)
+  # ---------------------------------------------------------------------------
+  producer:
+    build:
+      context: ./producer
+      dockerfile: Dockerfile
+    container_name: weather-producer
+    restart: unless-stopped
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      db-init:
+        condition: service_completed_successfully
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      KAFKA_TOPIC_RAW: ${KAFKA_TOPIC_RAW}
+      PRODUCER_INTERVAL_SECONDS: ${PRODUCER_INTERVAL_SECONDS:-300}
+      OPEN_METEO_FORECAST_URL: ${OPEN_METEO_FORECAST_URL}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: ${POSTGRES_DB}
+      ETL_WRITER_USER: etl_writer
+      ETL_WRITER_PASSWORD: ${ETL_WRITER_PASSWORD}
+      LOCATIONS_CONFIG: /config/locations.json
+    volumes:
+      - ./config:/config:ro
+    networks:
+      - weather-net
+    logging: *default-logging
+
+  # ---------------------------------------------------------------------------
+  # Apache Spark Cluster (Master, Worker, Structured Streaming)
+  # ---------------------------------------------------------------------------
+  spark-master:
+    build:
+      context: ./spark
+      dockerfile: Dockerfile
+    container_name: weather-spark-master
+    restart: unless-stopped
+    command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.master.Master", "--host", "spark-master", "--port", "7077", "--webui-port", "8081"]
+    environment:
+      SPARK_DAEMON_MEMORY: 512m
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8081 >/dev/null"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    networks:
+      - weather-net
+    logging: *default-logging
+
+  spark-worker:
+    build:
+      context: ./spark
+      dockerfile: Dockerfile
+    container_name: weather-spark-worker
+    restart: unless-stopped
+    depends_on:
+      spark-master:
+        condition: service_healthy
+    command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.worker.Worker", "spark://spark-master:7077", "--cores", "2", "--memory", "1536m"]
+    environment:
+      SPARK_DAEMON_MEMORY: 512m
+    networks:
+      - weather-net
+    logging: *default-logging
+
+  spark-streaming:
+    build:
+      context: ./spark
+      dockerfile: Dockerfile
+    container_name: weather-spark-streaming
+    user: "0:0"
+    restart: unless-stopped
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      minio-init:
+        condition: service_completed_successfully
+      db-init:
+        condition: service_completed_successfully
+      spark-master:
+        condition: service_healthy
+    command:
+      - /opt/spark/bin/spark-submit
+      - --master
+      - spark://spark-master:7077
+      - --driver-memory
+      - 768m
+      - --executor-memory
+      - 768m
+      - --total-executor-cores
+      - "1"
+      - /opt/spark-apps/jobs/stream_current.py
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      KAFKA_TOPIC_RAW: ${KAFKA_TOPIC_RAW}
+      KAFKA_TOPIC_DLQ: ${KAFKA_TOPIC_DLQ}
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_BUCKET: ${MINIO_BUCKET}
+      MINIO_ETL_ACCESS_KEY: ${MINIO_ETL_ACCESS_KEY}
+      MINIO_ETL_SECRET_KEY: ${MINIO_ETL_SECRET_KEY}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: ${POSTGRES_DB}
+      ETL_WRITER_USER: etl_writer
+      ETL_WRITER_PASSWORD: ${ETL_WRITER_PASSWORD}
+      SPARK_CHECKPOINT_DIR: /opt/spark-checkpoints/stream_current
+    volumes:
+      - spark-checkpoints:/opt/spark-checkpoints
+    networks:
+      - weather-net
+    logging: *default-logging
+
+  # ---------------------------------------------------------------------------
+  # Apache Airflow (Init, Scheduler, Webserver)
+  # ---------------------------------------------------------------------------
+  airflow-init:
+    <<: *airflow-common
+    container_name: weather-airflow-init
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        airflow db migrate &&
+        airflow users create \
+          --username "${AIRFLOW_ADMIN_USER}" \
+          --password "${AIRFLOW_ADMIN_PASSWORD}" \
+          --firstname Admin \
+          --lastname Weather \
+          --role Admin \
+          --email "${AIRFLOW_ADMIN_EMAIL}" || true
+
+  airflow-scheduler:
+    <<: *airflow-common
+    container_name: weather-airflow-scheduler
+    restart: unless-stopped
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+      minio-init:
+        condition: service_completed_successfully
+      spark-master:
+        condition: service_healthy
+    command: scheduler
+
+  airflow-webserver:
+    <<: *airflow-common
+    container_name: weather-airflow-webserver
+    restart: unless-stopped
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+    command: webserver
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/health"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+
+  # ---------------------------------------------------------------------------
+  # Monitoring & Visualization (cAdvisor, Prometheus, Grafana)
+  # ---------------------------------------------------------------------------
+  cadvisor:
+    image: gcr.io/cadvisor/cadvisor:v0.49.1
+    container_name: weather-cadvisor
+    restart: unless-stopped
+    privileged: true
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+    networks:
+      - weather-net
+    logging: *default-logging
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    container_name: weather-prometheus
+    restart: unless-stopped
+    depends_on:
+      - cadvisor
+    volumes:
+      - ./infra/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prom-data:/prometheus
+    networks:
+      - weather-net
+    logging: *default-logging
+
+  grafana:
+    image: grafana/grafana:11.3.1
+    container_name: weather-grafana
+    restart: unless-stopped
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+      prometheus:
+        condition: service_started
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GF_SECURITY_ADMIN_USER}
+      GF_SECURITY_ADMIN_PASSWORD: ${GF_SECURITY_ADMIN_PASSWORD}
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      POSTGRES_DB: ${POSTGRES_DB}
+      DASHBOARD_READER_PASSWORD: ${DASHBOARD_READER_PASSWORD}
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./infra/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infra/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    networks:
+      - weather-net
+    logging: *default-logging
+
+networks:
+  weather-net:
+    driver: bridge
+
+volumes:
+  pg-data:
+  minio-data:
+  kafka-data:
+  spark-checkpoints:
+  airflow-logs:
+  prom-data:
+  grafana-data:

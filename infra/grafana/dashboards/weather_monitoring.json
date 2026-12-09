@@ -1,0 +1,109 @@
+{
+  "uid": "weather-monitoring-main",
+  "title": "Weather Monitoring - Jawa Timur",
+  "tags": ["weather", "open-meteo", "serving"],
+  "timezone": "Asia/Jakarta",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "time": { "from": "now-24h", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "type": "table",
+      "title": "Kondisi Cuaca Terkini (5 Wilayah Jawa Timur)",
+      "datasource": { "type": "postgres", "uid": "weather-postgres" },
+      "gridPos": { "h": 7, "w": 16, "x": 0, "y": 0 },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawSql": "SELECT location_code AS \"Kode\", location_name AS \"Lokasi\", observation_time_wib AS \"Waktu (WIB)\", temperature_c AS \"Suhu (°C)\", relative_humidity_pct AS \"Kelembapan (%)\", precipitation_mm AS \"Hujan (mm)\", wind_speed_kmh AS \"Angin (km/h)\", kondisi AS \"Kondisi\", menit_sejak_pembaruan AS \"Lag (mnt)\" FROM weather.vw_latest_condition ORDER BY location_code;"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "table",
+      "title": "Peringatan Cuaca Ekstrem Aktif (24 Jam)",
+      "datasource": { "type": "postgres", "uid": "weather-postgres" },
+      "gridPos": { "h": 7, "w": 8, "x": 16, "y": 0 },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawSql": "SELECT location_name AS \"Lokasi\", metric AS \"Metrik\", level AS \"Level\", observed_value AS \"Nilai\", unit AS \"Satuan\", triggered_at_utc AS \"Waktu\" FROM weather.vw_active_alerts ORDER BY level_rank DESC, triggered_at_utc DESC;"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Tren Suhu Per Jam (24 Jam Terakhir)",
+      "datasource": { "type": "postgres", "uid": "weather-postgres" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 7 },
+      "fieldConfig": { "defaults": { "unit": "celsius" } },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "time_series",
+          "rawSql": "SELECT window_start_utc AS \"time\", location_code AS metric, avg_temperature_c AS value FROM weather.vw_hourly_trend_24h ORDER BY window_start_utc;"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Prakiraan Suhu 48 Jam Ke Depan",
+      "datasource": { "type": "postgres", "uid": "weather-postgres" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 7 },
+      "fieldConfig": { "defaults": { "unit": "celsius" } },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "time_series",
+          "rawSql": "SELECT valid_time_utc AS \"time\", location_code AS metric, temperature_c AS value FROM weather.vw_forecast_next_48h ORDER BY valid_time_utc;"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Prakiraan Curah Hujan 48 Jam Ke Depan (mm)",
+      "datasource": { "type": "postgres", "uid": "weather-postgres" },
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 15 },
+      "fieldConfig": { "defaults": { "unit": "lengthmm" } },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "time_series",
+          "rawSql": "SELECT valid_time_utc AS \"time\", location_code AS metric, precipitation_mm AS value FROM weather.vw_forecast_next_48h ORDER BY valid_time_utc;"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "table",
+      "title": "Ringkasan Harian (30 Hari Terakhir)",
+      "datasource": { "type": "postgres", "uid": "weather-postgres" },
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 15 },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawSql": "SELECT full_date AS \"Tanggal\", location_code AS \"Kode\", avg_temperature_c AS \"Avg °C\", min_temperature_c AS \"Min °C\", max_temperature_c AS \"Max °C\", total_precipitation_mm AS \"Hujan (mm)\", max_wind_speed_kmh AS \"Max Angin\", basis AS \"Basis\", is_complete AS \"Lengkap\" FROM weather.vw_daily_summary_30d LIMIT 50;"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "text",
+      "title": "Atribusi Data",
+      "gridPos": { "h": 3, "w": 24, "x": 0, "y": 22 },
+      "options": {
+        "mode": "markdown",
+        "content": "Data cuaca bersumber dari **Open-Meteo.com** (Zippenfenig, 2023) di bawah lisensi **CC BY 4.0**. Seluruh panel bersumber dari view PostgreSQL menggunakan peran `dashboard_reader`."
+      }
+    }
+  ]
+}

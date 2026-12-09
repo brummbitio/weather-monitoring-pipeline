@@ -1,0 +1,52 @@
+[
+  {
+    "location_id": 1,
+    "location_code": "MLG",
+    "location_name": "Kota Malang",
+    "admin_type": "KOTA",
+    "latitude": -7.98,
+    "longitude": 112.63,
+    "timezone": "Asia/Jakarta",
+    "is_active": true
+  },
+  {
+    "location_id": 2,
+    "location_code": "BTU",
+    "location_name": "Kota Batu",
+    "admin_type": "KOTA",
+    "latitude": -7.87,
+    "longitude": 112.52,
+    "timezone": "Asia/Jakarta",
+    "is_active": true
+  },
+  {
+    "location_id": 3,
+    "location_code": "SBY",
+    "location_name": "Kota Surabaya",
+    "admin_type": "KOTA",
+    "latitude": -7.25,
+    "longitude": 112.75,
+    "timezone": "Asia/Jakarta",
+    "is_active": true
+  },
+  {
+    "location_id": 4,
+    "location_code": "KDR",
+    "location_name": "Kota Kediri",
+    "admin_type": "KOTA",
+    "latitude": -7.82,
+    "longitude": 112.02,
+    "timezone": "Asia/Jakarta",
+    "is_active": true
+  },
+  {
+    "location_id": 5,
+    "location_code": "JBR",
+    "location_name": "Kabupaten Jember",
+    "admin_type": "KABUPATEN",
+    "latitude": -8.17,
+    "longitude": 113.70,
+    "timezone": "Asia/Jakarta",
+    "is_active": true
+  }
+]
