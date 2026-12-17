@@ -137,7 +137,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "container_memory_usage_bytes{name!=\"\"}"
+          "expr": "topk(10, container_memory_usage_bytes{id=~\"/docker.*\"})",
+          "legendFormat": "{{id}}"
         }
       ]
     },
@@ -151,7 +152,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "rate(container_cpu_usage_seconds_total{name!=\"\"}[1m])"
+          "expr": "topk(10, rate(container_cpu_usage_seconds_total{id=~\"/docker.*\"}[1m]))",
+          "legendFormat": "{{id}}"
         }
       ]
     }
