@@ -2,6 +2,19 @@
 
 End-to-end Data Engineering Pipeline untuk pemantauan cuaca 5 wilayah Jawa Timur (`MLG`, `BTU`, `SBY`, `KDR`, `JBR`) menggunakan Open-Meteo API, Apache Kafka (KRaft), Apache Spark, MinIO, PostgreSQL, Apache Airflow, Prometheus, cAdvisor, dan Grafana.
 
+## Arsitektur dan Penyimpanan
+
+Data mengalir lewat dua jalur (streaming dan batch) dengan pembagian penyimpanan berikut, tanpa duplikasi antar zona:
+
+| Penyimpanan | Isi | Fungsi |
+|---|---|---|
+| MinIO `raw/` | Data mentah dari Open-Meteo (`raw/current/`, `raw/forecast/`, `raw/archive/`) | Replay dan audit |
+| MinIO `quarantine/` | JSON record yang ditolak aturan DQ, dipartisi per `source` dan `rule_id` | Isolasi dan investigasi data buruk |
+| PostgreSQL (skema `weather`) | Data bersih hasil validasi, deduplikasi, dan agregasi (fakta, agregasi, dimensi, view penyajian) | Satu-satunya penyimpanan data terproses (*serving*), dibaca Grafana |
+| PostgreSQL (skema `ops`) | Log eksekusi, hasil DQ, record ditolak, log permintaan API | Observabilitas pipeline |
+
+MinIO tidak menyimpan zona `processed/`. Setelah lolos validasi DQ, data langsung dimuat ke PostgreSQL lewat tabel staging dan upsert.
+
 ## Struktur Direktori
 
 ```

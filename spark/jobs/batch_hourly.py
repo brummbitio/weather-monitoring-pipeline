@@ -3,7 +3,6 @@ PySpark batch job for hourly weather data (FORECAST and ARCHIVE):
   MinIO raw/{forecast,archive}/*.json
     -> Flatten parallel hourly arrays -> UTC to WIB
     -> DQ-01..DQ-11 validation (invalid -> MinIO quarantine + ops_rejected_record)
-    -> MinIO processed/hourly (Snappy Parquet)
     -> PostgreSQL weather.fact_weather_hourly (UNLOGGED staging upsert)
     -> Operational audit -> ops.ops_pipeline_run & ops.ops_dq_result
 """
@@ -16,14 +15,6 @@ import uuid
 from datetime import datetime, timezone
 
 from pyspark.sql import SparkSession
-from pyspark.sql.types import (
-    DoubleType,
-    IntegerType,
-    StringType,
-    StructField,
-    StructType,
-    TimestampType,
-)
 
 from common.dq_rules import (
     WIB_OFFSET,
@@ -38,24 +29,6 @@ MINIO_ENDPOINT = os.getenv("MINIO_ENDPOINT", "http://minio:9000")
 MINIO_BUCKET = os.getenv("MINIO_BUCKET", "weather-lake")
 MINIO_KEY = os.getenv("MINIO_ETL_ACCESS_KEY", os.getenv("MINIO_ROOT_USER", "minioadmin"))
 MINIO_SECRET = os.getenv("MINIO_ETL_SECRET_KEY", os.getenv("MINIO_ROOT_PASSWORD", ""))
-
-HOURLY_SCHEMA = StructType([
-    StructField("location_id", IntegerType(), False),
-    StructField("location_code", StringType(), False),
-    StructField("valid_time_utc", TimestampType(), False),
-    StructField("data_source", StringType(), False),
-    StructField("valid_time_wib", TimestampType(), False),
-    StructField("date_key", IntegerType(), False),
-    StructField("dt", StringType(), False),
-    StructField("temperature_c", DoubleType(), True),
-    StructField("relative_humidity_pct", DoubleType(), True),
-    StructField("precipitation_mm", DoubleType(), True),
-    StructField("wind_speed_kmh", DoubleType(), True),
-    StructField("weather_code", IntegerType(), True),
-    StructField("fetched_at_utc", TimestampType(), False),
-    StructField("dq_status", StringType(), False),
-])
-
 
 def build_spark(app_name):
     master = os.getenv("SPARK_MASTER_URL", "local[*]")
@@ -242,14 +215,6 @@ def main():
                 }
 
         valid_rows = list(dedup_map.values())
-
-        if valid_rows:
-            df = spark.createDataFrame(valid_rows, schema=HOURLY_SCHEMA)
-            (
-                df.write.mode("append")
-                .partitionBy("dt", "location_code")
-                .parquet(f"s3a://{MINIO_BUCKET}/processed/hourly")
-            )
 
         rows_out = upsert_hourly(conn, valid_rows)
         ended_at = datetime.now(timezone.utc)

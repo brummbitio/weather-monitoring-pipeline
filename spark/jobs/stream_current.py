@@ -2,7 +2,6 @@
 Spark Structured Streaming job for real-time current weather ingestion:
   Kafka (weather.current.raw) -> MinIO raw/current (Parquet)
     -> DQ-01..DQ-11 validation (invalid -> Kafka DLQ + MinIO quarantine + ops_rejected_record)
-    -> MinIO processed/observation (Snappy Parquet)
     -> PostgreSQL weather.fact_weather_observation (UNLOGGED staging upsert)
     -> 1-hour tumbling window -> PostgreSQL weather.agg_observation_hourly
     -> Alert evaluation -> PostgreSQL weather.alert_event
@@ -18,14 +17,6 @@ from datetime import datetime, timezone
 from kafka import KafkaProducer
 from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
-from pyspark.sql.types import (
-    DoubleType,
-    IntegerType,
-    StringType,
-    StructField,
-    StructType,
-    TimestampType,
-)
 
 from common.dq_rules import (
     WIB_OFFSET,
@@ -51,24 +42,6 @@ JDBC_PROPS = {
     "password": os.getenv("ETL_WRITER_PASSWORD", ""),
     "driver": "org.postgresql.Driver",
 }
-
-OBS_SCHEMA = StructType([
-    StructField("location_id", IntegerType(), False),
-    StructField("location_code", StringType(), False),
-    StructField("observation_time_utc", TimestampType(), False),
-    StructField("observation_time_wib", TimestampType(), False),
-    StructField("date_key", IntegerType(), False),
-    StructField("dt", StringType(), False),
-    StructField("interval_seconds", IntegerType(), False),
-    StructField("temperature_c", DoubleType(), True),
-    StructField("relative_humidity_pct", DoubleType(), True),
-    StructField("precipitation_mm", DoubleType(), True),
-    StructField("wind_speed_kmh", DoubleType(), True),
-    StructField("weather_code", IntegerType(), True),
-    StructField("dq_status", StringType(), False),
-    StructField("ingested_at_utc", TimestampType(), True),
-])
-
 
 def build_spark():
     return (
@@ -363,19 +336,10 @@ def main():
 
             valid_rows = list(dedup_map.values())
 
-            # 3. Write processed Parquet to MinIO
-            if valid_rows:
-                proc_df = spark.createDataFrame(valid_rows, schema=OBS_SCHEMA)
-                (
-                    proc_df.write.mode("append")
-                    .partitionBy("dt", "location_code")
-                    .parquet(f"s3a://{MINIO_BUCKET}/processed/observation")
-                )
-
-            # 4. Upsert into PostgreSQL + 1h window agg + alert evaluation
+            # 3. Upsert into PostgreSQL + 1h window agg + alert evaluation
             rows_out = upsert_observations_and_aggregate(conn, valid_rows)
 
-            # 5. Record ops_pipeline_run, ops_dq_result, ops_rejected_record & DLQ/quarantine
+            # 4. Record ops_pipeline_run, ops_dq_result, ops_rejected_record & DLQ/quarantine
             ended_at = datetime.now(timezone.utc)
             avg_lat_ms = int(sum(latencies) / len(latencies)) if latencies else int((time.monotonic() - t0) * 1000)
 
